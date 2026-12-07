@@ -111,4 +111,6 @@ Key 支持运行时注入（`POST /api/settings`，内存态、脱敏回读）�
 
 理由：答辩现场需要零依赖快速启动；部署形态是静态托管 + 边缘函数，构建链只会引入不确定性；`vendor/` 随仓库提交，克隆后离线可用。代价是 `app.js` 单文件约 900 行，通过注释分区维持可读性——对这个规模的应用是划算的取舍。
 
-`frontend/dist` 是发布产物，与 `src` 的唯一差异是注入了 `window.__API_BASE__`。保留它是为了让仓库自身即可通过 GitHub Pages 直接预览线上版本。
+`frontend/dist` 是发布产物，与 `src` 的唯一差异是注入了 `window.__API_BASE__`。保留它是为了让仓库完整对应线上实际部署的东西，也便于自行托管到其他静态服务（需同时提供 `/functions/v1/app` 后端）。
+
+注意 `dist` 不适合直接丢到 GitHub Pages：它注入的 `/functions/v1/app` 在 Pages 上不存在，界面能渲染但所有后端请求都会失败。要看可交互的线上版，直接访问 [Qoder Sites 在线演示](https://safe-return-guardian-8ulszdq2x97.qoder.zone/)；要读完整实现，本地跑 `agent-py`。
