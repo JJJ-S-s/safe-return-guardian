@@ -1,0 +1,19 @@
+# 统一换行符：仓库内以 LF 存储，避免 Windows / macOS 协作时产生全文件 diff
+* text=auto eol=lf
+
+# 二进制文件不做换行符转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.pdf binary
+*.zip binary
+
+# 第三方压缩产物保持原样，避免 diff 噪音
+frontend/src/vendor/*.js -diff
+frontend/dist/vendor/*.js -diff

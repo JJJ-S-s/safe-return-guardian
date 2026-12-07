@@ -1,0 +1,49 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+
+# ===== 环境变量与密钥 =====
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.json
+
+# ===== Node / Deno =====
+node_modules/
+npm-debug.log*
+yarn-error.log*
+.deno_dir/
+
+# ===== 本地调试产物 =====
+dev/
+*.log
+*.tmp
+.coverage
+htmlcov/
+
+# ===== Qoder Sites 本地绑定描述符 =====
+# 含 project/site/deployment ID 与发布产物快照，属于部署侧内部状态，不入公开仓库
+*.qoder.site
+
+# ===== 编辑器与系统 =====
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini

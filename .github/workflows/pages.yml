@@ -1,0 +1,44 @@
+name: Deploy frontend to GitHub Pages
+
+# 把 frontend/dist（线上发布产物）发布到 GitHub Pages，
+# 使仓库自身即可提供可访问的静态预览。
+# 启用方式：仓库 Settings → Pages → Source 选 "GitHub Actions"。
+# 注意：Pages 上的 dist 注入的是 window.__API_BASE__="/functions/v1/app"，
+#      该路径在 GitHub Pages 上不存在，因此预览仅呈现界面与交互，后端请求会失败。
+#      完整功能请使用 Qoder Sites 在线演示或本地运行 agent-py。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

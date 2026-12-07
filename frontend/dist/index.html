@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>归途守护 · AI 走失防护助手</title>
+<link rel="stylesheet" href="/vendor/leaflet.css?v=20261116i">
+<link rel="stylesheet" href="/css/style.css?v=20261116i">
+</head>
+<body>
+<div id="app" v-cloak>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">守</div>
+      <div>
+        <h1>归途守护</h1>
+        <p>认知障碍老人走失防护智能体 · LangGraph + LangChain</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="src-badges">
+        <span class="badge" :class="status.llm_available ? 'b-green' : 'b-gray'">LLM：{{ status.llm_available ? 'DeepSeek' : '降级规则模式' }}</span>
+        <span class="badge" :class="status.amap_available ? 'b-green' : 'b-gray'">地图：{{ status.amap_available ? '高德API' : '演示数据' }}</span>
+        <span class="badge" :class="status.realtime_available ? 'b-green' : 'b-gray'">实时定位：{{ status.realtime_available ? '网关已启用' : '预留接口' }}</span>
+      </div>
+      <select class="elder-select" v-model="guardianId" @change="onGuardianChange" title="监护人身份（决定会话隔离）">
+        <option v-for="g in guardians" :key="g.id" :value="g.id">{{ g.name }}</option>
+      </select>
+      <select class="elder-select" v-model="elderId" @change="onElderChange">
+        <option v-for="e in elders" :key="e.id" :value="e.id">{{ e.custom ? '🧑‍⚕️' : '' }}{{ e.name }} · {{ e.age }}岁{{ e.custom ? '（已登记）' : '' }}</option>
+      </select>
+      <button class="btn-ghost" @click="openPerson">＋ 登记人员</button>
+    </div>
+  </header>
+
+  <!-- 显眼权限提示：全局常驻 -->
+  <div class="legal-banner">
+    <b>⚠️ 合规提示：本系统仅在监护人及老人本人双重知情授权后使用，禁止私自监控他人。</b>
+    <span>演示模式下位置数据均为模拟轨迹或监护人手动输入；实时定位为预留接口，默认关闭，接入需网关配置与显式选择。</span>
+  </div>
+
+  <nav class="tabs">
+    <button v-for="t in tabs" :key="t.key" :class="{active: tab===t.key}" @click="switchTab(t.key)">{{ t.label }}</button>
+  </nav>
+
+  <main>
+    <!-- ============ 监护看板 ============ -->
+    <section v-show="tab==='dashboard'">
+      <div class="scene-bar">
+        <span class="scene-label">演示场景：</span>
+        <div class="scene-switch">
+          <button :class="{on: trackMode==='normal'}" @click="setTrackMode('normal')">🕊️ 日常模式</button>
+          <button :class="{on: trackMode==='lost'}" @click="setTrackMode('lost')">🚨 走失演练</button>
+        </div>
+        <button class="btn-ghost" @click="loadTrack(true)">↻ 刷新研判</button>
+        <span class="scene-tip">看板轨迹为模拟数据（非真实定位）｜ 研判结果见工作台【风险研判结果】</span>
+      </div>
+
+      <div class="dash-grid">
+        <div class="card risk-card">
+          <div class="card-head"><h3>位置安全研判（轨迹快照）</h3><span class="muted" v-if="trackData">更新于 {{ fmtTime(trackData.latest.ts) }}</span></div>
+          <div v-if="trackData" class="risk-body">
+            <div class="risk-level" :class="levelClass(trackData.risk_level)">
+              {{ trackData.risk_level }}
+            </div>
+            <div class="risk-stats">
+              <div class="stat"><b>{{ (trackData.distance_from_home_m/1000).toFixed(1) }}</b><span>离家公里数</span></div>
+              <div class="stat"><b>{{ trackData.stationary_min }}</b><span>已静止分钟</span></div>
+              <div class="stat"><b>{{ trackData.signals.length }}</b><span>触发信号</span></div>
+            </div>
+            <div class="signals">
+              <div v-for="s in trackData.signals" :key="s.rule" class="signal" :class="levelClass(s.level)">
+                <b>{{ s.rule }}</b><p>{{ s.detail }}</p>
+              </div>
+              <div v-if="!trackData.signals.length" class="signal sig-none">
+                <b>各项规则检查通过</b><p>当前位于熟悉活动范围内，无异常停留。</p>
+              </div>
+            </div>
+            <p class="latest-line">📍 模拟轨迹最新位置：{{ trackData.latest_place_desc }} · {{ fmtTime(trackData.latest.ts) }}</p>
+            <p class="muted src-note">位置来源：{{ trackData.source_desc }}</p>
+          </div>
+          <div v-else-if="trackBlocked" class="consent-need">
+            <b>🔒 尚未完成知情授权</b>
+            <p>{{ trackBlocked }}</p>
+            <p class="muted">请前往「授权与合规」页，签署监护人及老人本人（儿童仅需监护人）知情授权后自动解锁。</p>
+          </div>
+          <div v-else class="loading">研判加载中…</div>
+        </div>
+        <div class="card map-card">
+          <div class="card-head"><h3>模拟轨迹与安全围栏</h3><span class="muted">Leaflet + 高德底图（演示）</span></div>
+          <div id="map"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 智能体工作台 ============ -->
+    <section v-show="tab==='chat'">
+      <div class="chat-wrap card">
+        <div class="card-head">
+          <h3>智能体工作台 · {{ guardianName() }}</h3>
+          <div class="head-actions">
+            <button class="btn-ghost" @click="settingsOpen = !settingsOpen">⚙️ 设置 API Key</button>
+          </div>
+        </div>
+
+        <!-- 数据来源选择窗口 -->
+        <div class="source-bar">
+          <div class="src-group">
+            <label>位置数据来源</label>
+            <select v-model="locationSource" @change="onSourceChange" :title="status.realtime_available ? '' : '实时定位为预留接口，需先在设置中配置网关'">
+              <option value="simulated">📊 模拟轨迹（默认，演示安全）</option>
+              <option value="manual">📍 手动指定位置</option>
+              <option value="realtime" :disabled="!status.realtime_available">📡 实时定位（预留接口{{ status.realtime_available ? '' : '·未配置网关' }}）</option>
+            </select>
+            <select v-if="locationSource==='manual'" v-model="manualPlace">
+              <option value="">（请选择最后已知位置）</option>
+              <option v-for="p in places" :key="p.name" :value="p.name">{{ p.name }}</option>
+            </select>
+          </div>
+          <div class="src-group">
+            <label>模拟场景</label>
+            <select v-model="trackMode" @change="loadTrack()">
+              <option value="normal">日常模式</option>
+              <option value="lost">走失演练</option>
+            </select>
+          </div>
+          <span class="muted src-hint">提示：手动指定位置全局统一（研判 / 应急资源 / 寻人材料三处联动）；实时定位接口已预留、默认关闭，未选择手动位置时使用模拟轨迹最新位置</span>
+        </div>
+
+        <!-- API Key 设置面板（仅供选择参考） -->
+        <div class="settings-panel" v-if="settingsOpen">
+          <b>⚙️ 运行时设置（演示用，Key 仅存于服务内存；生产环境请使用 .env / 密钥管理）</b>
+          <div class="set-row">
+            <label>DeepSeek API Key</label>
+            <input v-model="settingsForm.deepseek_api_key" type="password" :placeholder="settingsInfo.deepseek_configured ? '已配置（输入新值可覆盖）' : 'sk-...（留空不修改请勿提交空串）'">
+          </div>
+          <div class="set-row">
+            <label>高德 Web服务 Key</label>
+            <input v-model="settingsForm.amap_key" type="password" :placeholder="settingsInfo.amap_configured ? '已配置（输入新值可覆盖）' : '高德开放平台 Key'">
+          </div>
+          <div class="set-row">
+            <label>实时定位网关 URL（预留）</label>
+            <input v-model="settingsForm.location_gateway_url" :placeholder="settingsInfo.realtime_configured ? '已配置' : 'http://your-gateway（不配置则实时定位不可选）'">
+          </div>
+          <div class="set-actions">
+            <button class="btn-primary" @click="saveSettings">保存</button>
+            <button class="btn-ghost" @click="clearKeys">清空全部 Key</button>
+            <span class="muted">{{ settingsInfo.deepseek_configured ? 'DeepSeek ✓' : 'DeepSeek ✗' }} · {{ settingsInfo.amap_configured ? '高德 ✓' : '高德 ✗' }} · {{ settingsInfo.realtime_configured ? '实时网关 ✓' : '实时网关 ✗（回退模拟）' }}</span>
+          </div>
+        </div>
+
+        <div class="quick">
+          <button v-for="q in quickAsks" :key="q.text" @click="quickAsk(q)" :disabled="sending">{{ q.icon }} {{ q.text }}</button>
+        </div>
+
+        <div class="messages" ref="msgBox">
+          <div v-for="(m,i) in chatMessages" :key="i" class="msg" :class="m.role">
+            <div class="bubble">
+              <div class="intent-tag" v-if="m.role==='ai' && m.intent">{{ intentLabel(m.intent) }}</div>
+              <div class="md" v-html="renderMd(m.text)"></div>
+              <!-- 结构化三块输出 -->
+              <div class="sections" v-if="m.role==='ai' && m.sections">
+                <div class="sec" v-if="m.sections.risk">
+                  <div class="sec-title t-risk">【风险研判结果】</div>
+                  <div class="sec-body">
+                    <div class="risk-level sm" :class="levelClass(m.sections.risk.level)">{{ m.sections.risk.level }}</div>
+                    <p class="muted">📍 {{ m.sections.risk.latest_place }} ｜ 离家 {{ (m.sections.risk.distance_from_home_m/1000).toFixed(1) }}km ｜ 静止 {{ m.sections.risk.stationary_min }} 分钟</p>
+                    <div v-for="s in m.sections.risk.signals" :key="s.rule" class="signal" :class="levelClass(s.level)">
+                      <b>{{ s.rule }}</b><p>{{ s.detail }}</p>
+                    </div>
+                    <p v-if="!m.sections.risk.signals.length" class="muted">各项规则检查通过，无异常信号。</p>
+                  </div>
+                </div>
+                <div class="sec" v-if="m.sections.resources && m.sections.resources.items.length">
+                  <div class="sec-title t-res">【附近应急资源】</div>
+                  <div class="sec-body">
+                    <table class="sec-table">
+                      <thead><tr><th>类别</th><th>名称</th><th>距离</th><th>电话</th></tr></thead>
+                      <tbody>
+                        <tr v-for="r in m.sections.resources.items" :key="r.name">
+                          <td>{{ r.category }}</td><td>{{ r.name }}</td><td>{{ (r.distance_m/1000).toFixed(1) }}km</td><td>{{ r.phone }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div class="sec" v-if="m.sections.notice">
+                  <div class="sec-title t-notice">【寻人文稿】</div>
+                  <div class="sec-body">
+                    <details>
+                      <summary>📄 {{ m.sections.notice.title }}（点击展开）</summary>
+                      <pre class="sec-notice">{{ m.sections.notice.body }}</pre>
+                    </details>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div v-if="sending" class="msg ai"><div class="bubble typing">智能体分析中，正在调用轨迹数据与研判工具…</div></div>
+        </div>
+
+        <div class="chat-input">
+          <input v-model="chatInput" placeholder="向智能体提问，如：老人现在安全吗？附近有派出所吗？" @keyup.enter="send()" :disabled="sending">
+          <button class="btn-primary" @click="send()" :disabled="sending || !chatInput.trim()">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 应急资源 ============ -->
+    <section v-show="tab==='resources'">
+      <div class="card">
+        <div class="card-head">
+          <h3>附近应急资源</h3>
+          <div class="head-actions">
+            <select v-model="manualPlace" v-if="places.length">
+              <option value="">（模拟轨迹最新位置）</option>
+              <option v-for="p in places" :key="p.name" :value="p.name">{{ p.name }}</option>
+            </select>
+            <button class="btn-primary" @click="loadResources" :disabled="resLoading">{{ resLoading ? '检索中…' : '↻ 重新检索' }}</button>
+          </div>
+        </div>
+        <p class="muted res-desc" v-if="resData">{{ resData.source_desc || '基于模拟轨迹' }} ｜ 基于最后已知位置 <b>{{ resData.latest_place_desc }}</b>（{{ fmtTime(resData.last_seen_at) }}）3 公里内，数据源：{{ resData.data_source==='amap' ? '高德开放平台' : '内置演示数据' }}</p>
+        <div v-if="resData" class="res-grid">
+          <div v-for="r in resData.resources" :key="r.name" class="res-card">
+            <div class="res-cat" :class="{'c-police': r.category==='派出所', 'c-hospital': r.category==='医院', 'c-shelter': r.category==='救助站'}">{{ r.category }}</div>
+            <b>{{ r.name }}</b>
+            <p class="muted res-addr" @click="openRoute(r)" title="点击查看路线与距离">📍 {{ r.address }}（点击查看路线）</p>
+            <div class="res-meta"><span>📏 {{ (r.distance_m/1000).toFixed(1) }} km</span><a :href="'tel:'+r.phone">📞 {{ r.phone }}</a></div>
+            <p class="note muted">{{ r.note }}</p>
+            <button class="btn-ghost res-route-btn" @click="openRoute(r)">🗺️ 路线与详情</button>
+          </div>
+        </div>
+        <div v-else class="loading">{{ resLoading ? '检索中…' : (resBlocked ? '🔒 尚未完成知情授权：请先在「授权与合规」页签署监护人及本人授权，再回到本页点击「重新加载」。' : '点击右上角按钮开始检索') }}</div>
+      </div>
+    </section>
+
+    <!-- ============ 寻人材料 ============ -->
+    <section v-show="tab==='notice'">
+      <div class="card notice-card">
+        <div class="card-head">
+          <h3>寻人材料生成</h3>
+          <div>
+            <select v-model="manualPlace" v-if="places.length" class="mr-select">
+              <option value="">（模拟轨迹最新位置）</option>
+              <option v-for="p in places" :key="p.name" :value="p.name">{{ p.name }}</option>
+            </select>
+            <button class="btn-primary" @click="genNotice" :disabled="noticeLoading">{{ noticeLoading ? '生成中…' : '✦ 生成 / 重新生成' }}</button>
+            <button class="btn-ghost" v-if="notice && !noticeEditing" @click="startNoticeEdit">✏️ 编辑修正</button>
+            <button class="btn-primary" v-if="noticeEditing" @click="saveNoticeEdit">💾 保存修正</button>
+            <button class="btn-ghost" v-if="noticeEditing" @click="cancelNoticeEdit">取消</button>
+            <button class="btn-ghost" v-if="notice && !noticeEditing" @click="copyNotice">📋 复制全文</button>
+          </div>
+        </div>
+        <p class="muted notice-edit-tip" v-if="noticeEditing">✏️ 修正模式：AI 可能产生幻觉，请逐项核实并直接改正文；保存后以修正版本为准并计入审计日志。</p>
+        <div v-if="notice" class="notice-doc">
+          <div class="key-facts">
+            <div v-for="(v,k) in notice.key_facts" :key="k" class="fact"><span>{{ k }}</span><b>{{ v }}</b></div>
+          </div>
+          <span class="badge b-orange" v-if="notice.edited">已人工修正 {{ notice.edited_at ? fmtTime(notice.edited_at) : '' }}</span>
+          <textarea v-if="noticeEditing" v-model="noticeDraft" class="notice-editor" rows="14"></textarea>
+          <pre v-else class="notice-body">{{ notice.body }}</pre>
+          <p class="muted notice-warn">⚠️ 本材料由 AI 辅助生成，发布前请监护人逐项核实；内容已做隐私保护（隐去详细门牌与详细病史）。</p>
+        </div>
+        <div v-else class="loading">{{ noticeLoading ? '生成中…' : (noticeBlocked ? '🔒 尚未完成知情授权：请先在「授权与合规」页签署监护人及本人授权，再生成寻人材料。' : '点击「生成」按钮，智能体将汇总老人档案、最后位置与轨迹时间线，自动撰写规范寻人启事') }}</div>
+      </div>
+    </section>
+
+    <!-- ============ 授权与合规 ============ -->
+    <section v-show="tab==='compliance'">
+      <div class="compliance-grid">
+        <div class="card">
+          <div class="card-head"><h3>知情授权管理<span v-if="elderDetail"> · {{ elderDetail.name }}</span></h3></div>
+          <div v-if="elderDetail" class="consent-box">
+            <div class="consent-item">
+              <span class="dot" :class="elderDetail.consent.guardian_signed && !elderDetail.consent.revoked ? 'ok' : 'no'"></span>
+              <div><b>监护人知情授权</b><p class="muted">{{ elderDetail.consent.guardian_signed ? '已于 ' + fmtTime(elderDetail.consent.guardian_signed_at) + ' 签署' : '未签署' }}</p></div>
+            </div>
+            <div class="consent-item">
+              <span class="dot" :class="elderDetail.consent.elder_signed && !elderDetail.consent.revoked ? 'ok' : 'no'"></span>
+              <div><b>老人本人知情授权</b><p class="muted">{{ elderDetail.consent.elder_signed ? '已于 ' + fmtTime(elderDetail.consent.elder_signed_at) + ' 签署（本人理解并同意）' : '未签署' }}</p></div>
+            </div>
+            <div class="consent-scope"><b>授权范围</b><p>{{ elderDetail.consent.scope_description }}</p></div>
+            <div class="consent-status" v-if="elderDetail.consent.revoked">⛔ 授权已撤回（{{ fmtTime(elderDetail.consent.revoked_at) }}），系统已停止一切位置数据处理</div>
+            <div class="consent-actions">
+              <button v-if="!elderDetail.consent.revoked && (elderDetail.consent.guardian_signed || elderDetail.consent.elder_signed)" class="btn-danger" :disabled="consentBusy" @click="toggleConsent(false)">{{ consentBusy ? '同步中…' : '撤回授权（演示伦理闸门）' }}</button>
+              <button v-else class="btn-primary" :disabled="consentBusy" @click="toggleConsent(true)">{{ consentBusy ? '同步中…' : (elderDetail.consent.revoked ? '恢复知情授权' : '签署知情授权') }}</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>访问审计日志</h3><button class="btn-ghost" @click="loadAudit">↻</button></div>
+          <div class="audit-table" v-if="audit.length">
+            <table>
+              <thead><tr><th>时间</th><th>动作</th><th>详情</th><th>授权校验</th></tr></thead>
+              <tbody>
+                <tr v-for="(a,i) in audit" :key="i">
+                  <td>{{ fmtTime(a.ts) }}</td><td>{{ a.action }}</td><td class="td-detail">{{ a.detail }}</td>
+                  <td><span class="badge" :class="a.consent_ok ? 'b-green' : 'b-red'">{{ a.consent_ok ? '通过' : '拒绝' }}</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="loading">暂无日志</div>
+        </div>
+      </div>
+      <div class="card ethics">
+        <div class="card-head"><h3>伦理与隐私设计原则</h3></div>
+        <div class="ethics-grid">
+          <div class="ethic"><b>🔐 双重知情授权</b><p>位置数据属敏感个人信息。系统设授权网关节点：监护人授权与老人本人授权缺一不可，任一方撤回即整体停止处理。禁止在未授权前提下对任何对象私自监控。</p></div>
+          <div class="ethic"><b>📊 演示模式优先</b><p>默认使用内置模拟轨迹，不做任何真实定位采集。实时定位为预留接口：需部署方自建网关、监护人显式选择且授权校验通过方可启用。</p></div>
+          <div class="ethic"><b>📝 全链路审计</b><p>每一次对位置数据的访问（研判/检索/材料生成）均记录来源与授权校验结果，可追溯、可复查。</p></div>
+          <div class="ethic"><b>🎯 最小必要原则</b><p>仅采集走失防护必需的位置数据；寻人材料自动隐去详细门牌与详细病史，对外仅暴露寻找所需的最少信息。</p></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ 应急资源路线弹窗 ============ -->
+  <div class="modal-mask" v-show="routeOpen" @click.self="closeRoute">
+    <div class="modal route-modal">
+      <div class="modal-head">
+        <h3>🗺️ 路线与应急详情 · {{ routeRes ? routeRes.name : '' }}</h3>
+        <button class="btn-ghost" @click="closeRoute">✕ 关闭</button>
+      </div>
+      <div class="route-grid">
+        <div class="route-map-box">
+          <div id="route-map"></div>
+          <p class="muted route-map-tip">🔵 老人最后位置 ｜ {{ catMeta(routeRes && routeRes.category).icon }} 应急资源 ｜ 📍 监护人位置（点击地图可手动点选）</p>
+        </div>
+        <div class="route-info-box" v-if="routeRes">
+          <div class="ri-row"><span>类别</span><b>{{ routeRes.category }} {{ catMeta(routeRes.category).icon }}</b></div>
+          <div class="ri-row"><span>老人 → 资源距离</span>
+            <b v-if="routeLoading">路线计算中…</b>
+            <b v-else-if="routeInfo">{{ (routeInfo.distance_m/1000).toFixed(1) }} km（{{ routeInfo.source==='amap' ? '高德实际路线' : '直线示意' }}）</b>
+            <b v-else>{{ (routeRes.distance_m/1000).toFixed(1) }} km（直线）</b>
+          </div>
+          <div class="ri-row"><span>预计抵达时间</span>
+            <b v-if="routeLoading">…</b>
+            <template v-else-if="routeInfo">
+              <b>🚶 步行约 {{ fmtDur(routeInfo.duration_s) }}</b>
+              <b>🚗 驾车约 {{ fmtDur(routeInfo.distance_m / 8) }}</b>
+            </template>
+            <b v-else>—</b>
+          </div>
+          <div class="ri-row"><span>老人最后位置</span><b>{{ routeCenterName || '—' }}</b></div>
+          <div class="ri-row"><span>监护人位置</span>
+            <b v-if="guardianPos && guardianToElder() !== null">距老人 {{ (guardianToElder()/1000).toFixed(1) }} km ｜ 距该资源 {{ (guardianToRes()/1000).toFixed(1) }} km</b>
+            <span v-else class="muted">未设置</span>
+          </div>
+          <div class="ri-actions">
+            <button class="btn-primary" @click="locateGuardian">📍 获取我的位置</button>
+            <span class="muted ri-tip">{{ guardianMsg || '定位仅在本机浏览器计算，不上传服务器；也可直接点击地图点选' }}</span>
+          </div>
+          <div class="ri-phones">
+            <a class="btn-danger tel-btn" href="tel:110">📞 报警 110</a>
+            <a class="btn-danger tel-btn" href="tel:120">📞 急救 120</a>
+            <a class="tel-btn btn-ghost" :href="'tel:' + routeRes.phone">📞 {{ routeRes.phone }}</a>
+          </div>
+          <div class="ri-note">
+            <b>注意事项</b>
+            <p>{{ catMeta(routeRes.category).note }}</p>
+            <p class="muted">{{ routeRes.address }}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 人员信息登记弹窗（老人 / 儿童） ============ -->
+  <div class="modal-mask" v-show="personOpen" @click.self="closePerson">
+    <div class="modal person-modal">
+      <div class="modal-head">
+        <h3>🧑‍⚕️ 人员信息登记（老人 / 儿童）</h3>
+        <button class="btn-ghost" @click="closePerson">✕ 关闭</button>
+      </div>
+      <div class="person-risk-banner">
+        ⚠️ 风险把控：登记 ≠ 授权。新登记人员在「授权与合规」页完成知情授权前，系统将拒绝处理其任何位置数据；
+        未成年人（<14 岁）按《个人信息保护法》须由监护人代为填写并同意；信息仅存于服务内存（演示），不做持久化。
+      </div>
+      <div class="person-form">
+        <div class="pf-row">
+          <label>登记类型</label>
+          <div class="pf-type">
+            <label><input type="radio" value="elder" v-model="personForm.person_type"> 👴 老人</label>
+            <label><input type="radio" value="child" v-model="personForm.person_type"> 🧒 儿童（未成年人）</label>
+          </div>
+        </div>
+        <div class="pf-grid">
+          <div class="pf-field"><label>称呼 / 姓名 *</label><input v-model="personForm.name" placeholder="如：张桂芳 / 小宇"></div>
+          <div class="pf-field"><label>年龄 *</label><input v-model="personForm.age" type="number" min="1" max="119"></div>
+          <div class="pf-field"><label>性别</label>
+            <select v-model="personForm.gender"><option>女</option><option>男</option></select>
+          </div>
+          <div class="pf-field"><label>健康状况 / 诊断</label><input v-model="personForm.diagnosis" placeholder="如：阿尔茨海默病（中期）/ 自闭症谱系"></div>
+          <div class="pf-field pf-wide"><label>体貌与衣着特征</label><input v-model="personForm.appearance" placeholder="身高、体型、发型、常用衣着、随身物品（用于寻人材料）"></div>
+          <div class="pf-field pf-wide"><label>家庭住址（文字）</label><input v-model="personForm.home_address" placeholder="如：北京市海淀区××街道××小区×号楼"></div>
+          <div class="pf-field pf-wide"><label>日常活动习惯</label><input v-model="personForm.daily_habits" placeholder="常去的公园、市场、作息规律（用于研判与轨迹模拟）"></div>
+          <div class="pf-field pf-wide"><label>健康与用药备注</label><input v-model="personForm.medical_notes" placeholder="慢性病、常用药物、是否佩戴定位手表"></div>
+          <div class="pf-field"><label>紧急联系人</label><input v-model="personForm.contact_name" placeholder="姓名"></div>
+          <div class="pf-field"><label>与本人关系</label><input v-model="personForm.contact_relation" :placeholder="personForm.person_type==='child' ? '监护人' : '儿子/女儿/邻居'"></div>
+          <div class="pf-field"><label>联系人电话 *</label><input v-model="personForm.contact_phone" placeholder="手机号"></div>
+          <div class="pf-field" v-if="personForm.person_type==='child'"><label>监护人电话 *</label><input v-model="personForm.guardian_phone" placeholder="未成年人必填"></div>
+        </div>
+        <div class="pf-map-box">
+          <label>家庭住址定位（在地图上点击一次设置 🏠，用于模拟轨迹与电子围栏）</label>
+          <div id="person-map"></div>
+          <p class="muted" v-if="personDraft">✅ 已设置位置：{{ personDraft[0].toFixed(4) }}, {{ personDraft[1].toFixed(4) }}（约 {{ personForm.home_address || '所填住址' }} 附近）</p>
+          <p class="muted" v-else>尚未设置：请在上方地图任意位置单击</p>
+        </div>
+        <label class="pf-carry" v-if="canCarryConsent">
+          <input type="checkbox" v-model="carryConsent">
+          <span>沿用当前「{{ elderDetail && elderDetail.name }}」已签署的授权范围，登记后自动授权新对象</span>
+        </label>
+        <div class="pf-err" v-if="personErr">⛔ {{ personErr }}</div>
+        <div class="pf-actions">
+          <button class="btn-primary" @click="submitPerson">✔ 完成登记</button>
+          <button class="btn-ghost" @click="closePerson">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer>归途守护 · 技术向善赛道作品 ｜ 本系统输出为辅助参考，最终决策请以监护人与专业救援机构为准 ｜ 演示数据均为模拟生成</footer>
+</div>
+
+<script src="/vendor/vue.global.prod.js?v=20261116i"></script>
+<script src="/vendor/leaflet.js?v=20261116i"></script>
+<script src="/vendor/marked.min.js?v=20261116i"></script>
+<script>window.__API_BASE__ = "/functions/v1/app";</script><script src="/js/app.js?v=20261116i"></script>
+</body>
+</html>
